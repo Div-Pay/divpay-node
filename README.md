@@ -11,8 +11,10 @@ Guides: https://div-pay.com/developers · API reference: https://pay.div-pay.com
 ## Install
 
 ```bash
-npm install @divpay/node
+npm install github:Div-Pay/divpay-node#v0.2.1
 ```
+
+It builds itself on install (TypeScript to `dist/`).
 
 Call DivPay from your **server** only. The API key and the webhook secret belong
 in configuration, never in a browser, an app, or your source.
@@ -143,7 +145,7 @@ The client exchanges the API key at `POST /auth/token`, holds the token in
 memory, asks for a new one about 60 s before `expires_in` runs out, and on a 401
 asks for one more and retries the call once. Every call carries
 `Authorization: Bearer …`, `merchant-id`, `Content-Type: application/json` and
-`User-Agent: divpay-node/0.2.0`.
+`User-Agent: divpay-node/0.2.1`.
 
 **`baseUrl` must be https.** The API key travels in the body of the token call,
 so one `http://` typo would put it on the wire in clear text; the constructor
@@ -266,6 +268,7 @@ It creates a link, prints its `pay_url`, and waits until you pay it with a
 
 ## Changes
 
+- **0.2.1**: installs from GitHub (builds on install).
 - **0.2.0**: webhooks are checked with the `DivPay-Signature` header and
   return the event as `{ id, type, data: { object } }`; repeats are recognised by
   `event.id`. New: `deactivateCheckout`, `getPayment`, `listEvents`,
