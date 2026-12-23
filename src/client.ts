@@ -6,9 +6,17 @@ import type {
   ListEventsParams,
   Payment,
   PaymentLink,
+  CreateTerminalPaymentParams,
+  PairTerminalParams,
   RefundParams,
   RefundResult,
+  RefundTerminalPaymentParams,
+  Terminal,
+  TerminalList,
+  TerminalPayment,
+  TerminalRegistrationQr,
   TokenResponse,
+  WaitForTerminalPaymentOptions,
   WebhookEvent,
 } from './types';
 import { USER_AGENT } from './version';
@@ -221,6 +229,208 @@ export class DivPayClient {
     );
   }
 
+  // --- card terminals -----------------------------------------------------
+  //
+  // Amounts on these calls are whole numbers of CENTS (2300 is $23.00), unlike
+  // the payment-link calls above, which take major units (23.00).
+
+  /**
+   * Pairs a card terminal to one of your tills. `code` is the 6 digits the
+   * terminal shows after "Request code" in DivPay Connect; `till_ref` is your
+   * own name for the till. The terminal then shows "Waiting for payment".
+   *
+   * Keep the `id` that comes back: it is the `terminal_id` of every charge.
+   */
+  async pairTerminal(params: PairTerminalParams): Promise<Terminal> {
+    if (!params || typeof params !== 'object') {
+      throw invalid('pairTerminal needs an object with code and till_ref.');
+    }
+    if (typeof params.code !== 'string' || !/^\d{6}$/.test(params.code.trim())) {
+      throw invalid('code must be the 6 digits the terminal shows, as a string.');
+    }
+    requireText(params.till_ref, 'till_ref');
+    return this.call<Terminal>('POST', '/terminals/pair', {
+      code: params.code.trim(),
+      till_ref: params.till_ref,
+      ...('android_package' in params ? { android_package: params.android_package } : {}),
+    });
+  }
+
+  /** Your paired terminals, and whether each one is online right now. */
+  async listTerminals(): Promise<TerminalList> {
+    return this.call<TerminalList>('GET', '/terminals');
+  }
+
+  /**
+   * Names the Android app on the terminal that may start charges there, or
+   * `null` to switch that off. Only for a point of sale that runs on the
+   * terminal itself; a web or desktop point of sale never needs it.
+   */
+  async updateTerminal(
+    terminalId: string,
+    params: { android_package: string | null },
+  ): Promise<Terminal> {
+    requireText(terminalId, 'terminalId');
+    if (!params || typeof params !== 'object' || !('android_package' in params)) {
+      throw invalid('updateTerminal needs { android_package }, a package name or null.');
+    }
+    return this.call<Terminal>('PATCH', `/terminals/${encodeURIComponent(terminalId)}`, {
+      android_package: params.android_package,
+    });
+  }
+
+  /** Unpairs a terminal. It goes back to its pairing screen. */
+  async unpairTerminal(terminalId: string): Promise<Terminal> {
+    requireText(terminalId, 'terminalId');
+    return this.call<Terminal>('DELETE', `/terminals/${encodeURIComponent(terminalId)}`);
+  }
+
+  /**
+   * The QR code a brand-new terminal scans at first start to register under
+   * this merchant and install DivPay Connect. Show `png_data_url` in your
+   * set-up screen. It carries no secret.
+   */
+  async getTerminalRegistrationQr(): Promise<TerminalRegistrationQr> {
+    return this.call<TerminalRegistrationQr>('GET', '/terminals/registration-qr');
+  }
+
+  /**
+   * Sends a charge to a terminal. The terminal shows the amount within a few
+   * seconds and takes the card. The answer comes back at once with status
+   * `pending`: the result arrives by webhook (`terminal_payment.succeeded`,
+   * `.declined`, `.cancelled`, `.expired`), or ask with `getTerminalPayment`
+   * or `waitForTerminalPayment`.
+   *
+   * `idempotency_key` is required and is yours to choose (for example
+   * `"order-1042-card-1"`): a retry with the same key answers with the same
+   * charge instead of putting a second one on the terminal.
+   *
+   * The tip is one of three things: leave `tip` out for no tip, send
+   * `tip: { amount }` when your own screen already took it, or send
+   * `tip: { prompt: true }` for the terminal to ask the customer.
+   */
+  async createTerminalPayment(params: CreateTerminalPaymentParams): Promise<TerminalPayment> {
+    if (!params || typeof params !== 'object') {
+      throw invalid('createTerminalPayment needs the charge fields as an object.');
+    }
+    const key = requireIdempotencyKey(params.idempotency_key, 'createTerminalPayment');
+    requireText(params.terminal_id, 'terminal_id');
+    requireText(params.reference, 'reference');
+    requireCents(params.amount, 'amount');
+    if (params.tip !== undefined) {
+      if (!params.tip || typeof params.tip !== 'object') {
+        throw invalid('tip must be { amount: cents } or { prompt: true }.');
+      }
+      if (params.tip.amount !== undefined && params.tip.prompt === true) {
+        throw invalid(
+          'Send tip.amount or tip.prompt, not both: the tip is taken on your screen or on the terminal.',
+        );
+      }
+      if (params.tip.amount !== undefined) requireCents(params.tip.amount, 'tip.amount', true);
+    }
+    const { idempotency_key: _key, ...body } = params;
+    return this.call<TerminalPayment>(
+      'POST',
+      '/terminal-payments',
+      { currency: 'USD', ...body },
+      { 'Idempotency-Key': key },
+    );
+  }
+
+  /** Reads a terminal charge: its status, and the card and totals once it is paid. */
+  async getTerminalPayment(id: string): Promise<TerminalPayment> {
+    requireText(id, 'id');
+    return this.call<TerminalPayment>('GET', `/terminal-payments/${encodeURIComponent(id)}`);
+  }
+
+  /**
+   * Asks for a terminal charge until it has ended (`succeeded`, `declined`,
+   * `cancelled` or `expired`) and returns it. For a server that has no webhook
+   * yet. Throws `wait_timeout` if it has not ended in time; the charge itself
+   * is untouched, so read it again or cancel it.
+   */
+  async waitForTerminalPayment(
+    id: string,
+    options: WaitForTerminalPaymentOptions = {},
+  ): Promise<TerminalPayment> {
+    requireText(id, 'id');
+    const timeoutMs = options.timeoutMs ?? 180_000;
+    const intervalMs = options.intervalMs ?? 1500;
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || !Number.isFinite(intervalMs) || intervalMs < 250) {
+      throw invalid('timeoutMs must be positive and intervalMs at least 250.');
+    }
+    const until = Date.now() + timeoutMs;
+    for (;;) {
+      const payment = await this.getTerminalPayment(id);
+      if (TERMINAL_PAYMENT_ENDED.has(payment.status)) return payment;
+      if (Date.now() + intervalMs > until) {
+        throw new DivPayError({
+          status: 0,
+          code: 'wait_timeout',
+          message: `Terminal payment ${id} was still "${payment.status}" after ${timeoutMs} ms.`,
+          body: payment,
+        });
+      }
+      await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    }
+  }
+
+  /**
+   * Cancels a charge the card has not been presented for yet. Once the card
+   * is being read DivPay answers 409 `not_cancellable`: wait for the result.
+   */
+  async cancelTerminalPayment(id: string): Promise<TerminalPayment> {
+    requireText(id, 'id');
+    return this.call<TerminalPayment>(
+      'POST',
+      `/terminal-payments/${encodeURIComponent(id)}/cancel`,
+      {},
+    );
+  }
+
+  /**
+   * Returns money on a paid terminal charge. Leave `amount` out for all that
+   * is left; send cents for a part. `idempotency_key` is required, so a retry
+   * cannot refund twice.
+   *
+   * `refund_type` chooses the part: `order_only` leaves the tip with the
+   * staff, `tip_only` leaves the order paid, `custom` takes `amount` in all
+   * with `tip_amount` of it from the tip. A part the charge cannot give is
+   * refused by DivPay with 422 (`tip_over_refund`, `order_over_refund`…), and
+   * the error's `body` says what is left: `remaining_order`, `remaining_tip`.
+   */
+  async refundTerminalPayment(
+    id: string,
+    params: RefundTerminalPaymentParams,
+  ): Promise<TerminalPayment> {
+    requireText(id, 'id');
+    if (!params || typeof params !== 'object') {
+      throw invalid('refundTerminalPayment needs an object with an idempotency_key.');
+    }
+    const key = requireIdempotencyKey(params.idempotency_key, 'refundTerminalPayment');
+    const body: Record<string, unknown> = {};
+    // As with refund(): the key being present means "this much", so it must be real.
+    if ('amount' in params) body.amount = requireCents(params.amount, 'amount');
+    if (params.refund_type !== undefined) {
+      if (!TERMINAL_REFUND_TYPES.has(params.refund_type)) {
+        throw invalid('refund_type must be full, order_only, tip_only or custom.');
+      }
+      body.refund_type = params.refund_type;
+    }
+    if ('tip_amount' in params) {
+      body.tip_amount = requireCents(params.tip_amount, 'tip_amount', true);
+    }
+    if (params.refund_type === 'custom' && !('amount' in params)) {
+      throw invalid('A custom refund needs an amount; tip_amount says how much of it is tip.');
+    }
+    return this.call<TerminalPayment>(
+      'POST',
+      `/terminal-payments/${encodeURIComponent(id)}/refund`,
+      body,
+      { 'Idempotency-Key': key },
+    );
+  }
+
   /** `verifyWebhook` as a method, for code that already holds a client. */
   verifyWebhook(
     rawBody: RawBody,
@@ -284,23 +494,25 @@ export class DivPayClient {
   }
 
   private async call<T>(
-    method: 'GET' | 'POST',
+    method: HttpMethod,
     path: string,
     body?: unknown,
+    headers: Record<string, string> = {},
   ): Promise<T> {
-    const first = await this.send(method, path, body, await this.token());
+    const first = await this.send(method, path, body, await this.token(), headers);
     if (first.status !== 401) return this.read<T>(first);
 
     // The token was refused: ask for one more and try the call again, once.
-    const second = await this.send(method, path, body, await this.token(true));
+    const second = await this.send(method, path, body, await this.token(true), headers);
     return this.read<T>(second);
   }
 
   private send(
-    method: 'GET' | 'POST',
+    method: HttpMethod,
     path: string,
     body: unknown,
     accessToken: string,
+    headers: Record<string, string>,
   ): Promise<HttpResponse> {
     return this.#transport.request({
       method,
@@ -311,6 +523,7 @@ export class DivPayClient {
         'Content-Type': 'application/json',
         Accept: 'application/json',
         'User-Agent': USER_AGENT,
+        ...headers,
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       timeoutMs: this.#timeoutMs,
@@ -409,6 +622,56 @@ export class DivPayClient {
     }
     return parsed as T;
   }
+}
+
+type HttpMethod = 'GET' | 'POST' | 'PATCH' | 'DELETE';
+
+/** The statuses a terminal charge ends in. */
+const TERMINAL_PAYMENT_ENDED = new Set(['succeeded', 'declined', 'cancelled', 'expired']);
+
+const TERMINAL_REFUND_TYPES = new Set(['full', 'order_only', 'tip_only', 'custom']);
+
+/** The largest terminal charge, in cents. */
+const CENTS_MAX = 99_999_999;
+
+function invalid(message: string): DivPayError {
+  return new DivPayError({ status: 0, code: 'invalid_request', message });
+}
+
+function requireIdempotencyKey(value: unknown, method: string): string {
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new DivPayError({
+      status: 0,
+      code: 'missing_idempotency_key',
+      message:
+        `${method} needs an idempotency_key of your own, derived from the order (for example ` +
+        '"order-1042-card-1"). It is what makes a retry safe, so this SDK will not generate one.',
+    });
+  }
+  return value;
+}
+
+/**
+ * Checks an amount in cents: a whole number from 1 (or 0 where a zero is
+ * meaningful) to the largest charge. 23.5 here is almost always dollars sent
+ * by mistake, so it is refused before any request.
+ */
+function requireCents(value: unknown, name: string, allowZero = false): number {
+  if (
+    typeof value !== 'number' ||
+    !Number.isSafeInteger(value) ||
+    value < (allowZero ? 0 : 1) ||
+    value > CENTS_MAX
+  ) {
+    throw new DivPayError({
+      status: 0,
+      code: 'invalid_amount',
+      message:
+        `${name} must be a whole number of cents (2300 for 23.00), from ${allowZero ? 0 : 1} to ` +
+        `${CENTS_MAX}. Got ${describeAmount(value)}.`,
+    });
+  }
+  return value;
 }
 
 /** The only hosts this SDK will talk to over plain http. */

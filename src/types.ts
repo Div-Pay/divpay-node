@@ -17,6 +17,12 @@ export type WebhookEventName =
   | 'dispute.created'
   | 'dispute.updated'
   | 'dispute.closed'
+  | 'terminal_payment.succeeded'
+  | 'terminal_payment.declined'
+  | 'terminal_payment.cancelled'
+  | 'terminal_payment.expired'
+  | 'terminal_payment.refunded'
+  | 'terminal.unpaired'
   | 'webhook.test';
 
 /** The body of `POST /payment-links`. */
@@ -153,7 +159,219 @@ export interface DisputeObject {
 }
 
 /** What `data.object` of an event can be. Its `object` field says which. */
-export type EventObject = PaymentLinkObject | (Payment & { object: 'payment' }) | DisputeObject;
+export type EventObject =
+  | PaymentLinkObject
+  | (Payment & { object: 'payment' })
+  | DisputeObject
+  | TerminalPayment
+  | Terminal;
+
+// --- card terminals --------------------------------------------------------
+
+/** A card terminal paired to one of your tills. */
+export interface Terminal {
+  object: 'terminal';
+  /** The `terminal_id` of every charge you send to it. */
+  id: string;
+  /** Your own name for the till, as you gave it when pairing. */
+  till_ref: string;
+  /** Whether the terminal asked for work in the last minute and a half. */
+  online: boolean;
+  last_seen_at: string | null;
+  paired_at: string;
+  /** The Android app on the terminal that may start charges there; null when none may. */
+  android_package: string | null;
+  [key: string]: unknown;
+}
+
+/** The answer of `listTerminals`. */
+export interface TerminalList {
+  object: 'list';
+  data: Terminal[];
+}
+
+/** The body of `POST /terminals/pair`. */
+export interface PairTerminalParams {
+  /** The 6 digits the terminal shows after "Request code", as a string. */
+  code: string;
+  /** Your own name for the till, at most 100 characters ("Front till"). */
+  till_ref: string;
+  /** Only for a point of sale that runs on the terminal itself: its Android application id. */
+  android_package?: string | null;
+}
+
+/** The answer of `getTerminalRegistrationQr`. */
+export interface TerminalRegistrationQr {
+  object: 'terminal_registration_qr';
+  environment: string;
+  /** What the QR encodes. */
+  payload: string;
+  /** The QR as a `data:image/png;base64,…` address, ready for an `<img>`. */
+  png_data_url: string;
+  [key: string]: unknown;
+}
+
+/**
+ * Where a terminal charge stands.
+ *
+ * `pending`: sent, not on the terminal's screen yet. `accepted`: the terminal
+ * shows it. `card_reading`: the card is being read; too late to cancel.
+ * Then one of the four ends: `succeeded`, `declined`, `cancelled`, `expired`.
+ */
+export type TerminalPaymentStatus =
+  | 'pending'
+  | 'accepted'
+  | 'card_reading'
+  | 'succeeded'
+  | 'declined'
+  | 'cancelled'
+  | 'expired';
+
+/**
+ * How the tip is taken. Leave `tip` out of a charge for no tip at all.
+ *
+ * - `{ amount: 300 }`: your own screen already took a $3.00 tip. The terminal
+ *   charges amount + tip and shows both lines; it asks the customer nothing.
+ * - `{ prompt: true }`: the terminal asks the customer, with the choices the
+ *   merchant set on it, and reports what was chosen in `amount_tip`.
+ *
+ * Never both.
+ */
+export interface TerminalTip {
+  /** The tip your system took, in cents. */
+  amount?: number;
+  /** Ask the customer on the terminal. */
+  prompt?: boolean;
+}
+
+/** The body of `POST /terminal-payments`. Amounts are whole numbers of cents. */
+export interface CreateTerminalPaymentParams {
+  /** The `id` of a paired terminal. */
+  terminal_id: string;
+  /** The order's amount without tip, in cents: 2000 is $20.00. */
+  amount: number;
+  /** Your own id for the order, at most 100 characters. Comes back on the charge and in events. */
+  reference: string;
+  /**
+   * Your own unique key for this charge. A retry with the same key answers
+   * with the same charge; the same key with different fields is refused (409).
+   */
+  idempotency_key: string;
+  /** 3-letter code. This SDK sends USD when you leave it out; it must be the terminal's currency. */
+  currency?: string;
+  /** Shown to the customer on the terminal, at most 200 characters. */
+  description?: string;
+  /** See {@link TerminalTip}. Leave out for no tip. */
+  tip?: TerminalTip;
+  /**
+   * Charge even though the same card paid the same amount moments ago. Leave
+   * it out, and send it only after a decline with `decline_code:
+   * "duplicate_charge"` that your cashier confirmed.
+   */
+  allow_duplicate?: boolean;
+  /**
+   * `device` (default): the terminal offers the customer a receipt.
+   * `partner`: it offers none, because your own system gives the receipt.
+   */
+  receipt?: 'device' | 'partner';
+  /** How long the customer has to present a card, in seconds: 30 to 300, default 120. */
+  expires_in?: number;
+  /** Your own notes: up to 20 names with string values, 500 characters in all. */
+  metadata?: Record<string, string>;
+}
+
+/** The card a terminal charge was paid with. No full number is ever returned. */
+export interface TerminalCard {
+  brand: string | null;
+  last4: string | null;
+  /** How the card was read, for example `ContactlessChip` or `ContactChip`. */
+  entry_mode: string | null;
+  auth_code: string | null;
+  application_name: string | null;
+  aid: string | null;
+  account_type: string | null;
+  [key: string]: unknown;
+}
+
+/** A charge sent to a terminal. Amounts are whole numbers of cents. */
+export interface TerminalPayment {
+  object: 'terminal_payment';
+  id: string;
+  status: TerminalPaymentStatus;
+  terminal_id: string;
+  /** The order's amount without tip. */
+  amount: number;
+  /** The tip: the one you sent, or the one the customer chose. Null until known. */
+  amount_tip: number | null;
+  /** amount + tip, once the charge has succeeded; null before. */
+  amount_total: number | null;
+  currency: string;
+  reference: string;
+  description: string | null;
+  tip: { prompt: boolean; amount: number | null };
+  receipt_mode: 'device' | 'partner';
+  metadata: Record<string, string> | null;
+  /** When the charge stops waiting for a card. */
+  expires_at: string;
+  /** The DivPay payment behind a succeeded charge. */
+  payment_id: string | null;
+  card: TerminalCard | null;
+  /** Why it was declined, in words for a cashier. */
+  decline_reason: string | null;
+  /** `duplicate_charge` when the same card just paid the same amount; null otherwise. */
+  decline_code: string | null;
+  allow_duplicate: boolean;
+  /** Who cancelled it: your API call (`partner`) or someone at the terminal (`device`). */
+  cancelled_by: 'partner' | 'device' | null;
+  /**
+   * `api`: sent through this API. `device_app`: started by your app on the
+   * terminal. `device`: typed on the terminal's own keypad (a direct sale).
+   */
+  initiated_from: 'api' | 'device_app' | 'device';
+  /** How much has been returned so far, in cents. */
+  amount_refunded: number;
+  /** How much of `amount_refunded` was tip. */
+  amount_tip_refunded?: number;
+  /** What can still be returned of the order and of the tip, in cents. */
+  remaining?: { order: number; tip: number };
+  refunds: { amount: number; amount_tip?: number; reversal: string; created_at: string }[];
+  created_at: string;
+  completed_at: string | null;
+  [key: string]: unknown;
+}
+
+/**
+ * Which part of a terminal charge a refund returns.
+ *
+ * - `full`: everything that is left, order and tip.
+ * - `order_only`: from the order; the tip stays with the staff.
+ * - `tip_only`: from the tip; the order stays paid.
+ * - `custom`: `amount` in all, of which `tip_amount` is tip.
+ */
+export type TerminalRefundType = 'full' | 'order_only' | 'tip_only' | 'custom';
+
+/** The body of `POST /terminal-payments/{id}/refund`. */
+export interface RefundTerminalPaymentParams {
+  /**
+   * How much to return, in cents. Leave the key out for all that is left: of
+   * the whole charge, or of the part `refund_type` names.
+   */
+  amount?: number;
+  /** Which part to return. Leave it out and the amount is split between order and tip in proportion. */
+  refund_type?: TerminalRefundType;
+  /** For `custom`: how much of `amount` is tip, in cents. */
+  tip_amount?: number;
+  /** Required, so a retry cannot refund twice. */
+  idempotency_key: string;
+}
+
+/** How long and how often `waitForTerminalPayment` asks. */
+export interface WaitForTerminalPaymentOptions {
+  /** Give up after this long. Default 180000 (3 minutes). */
+  timeoutMs?: number;
+  /** Ask this often. Default 1500, at least 250. */
+  intervalMs?: number;
+}
 
 /** A verified webhook event, or one read back with `getEvent` / `listEvents`. */
 export interface WebhookEvent<T = EventObject> {

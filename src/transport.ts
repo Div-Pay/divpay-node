@@ -1,10 +1,10 @@
 import { DivPayError } from './errors';
 
 export interface HttpRequest {
-  method: 'GET' | 'POST';
+  method: 'GET' | 'POST' | 'PATCH' | 'DELETE';
   url: string;
   headers: Record<string, string>;
-  /** JSON text, or undefined for a GET. */
+  /** JSON text, or undefined when the call has no body. */
   body?: string;
   timeoutMs: number;
 }
