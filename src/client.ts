@@ -392,6 +392,12 @@ export class DivPayClient {
    * Returns money on a paid terminal charge. Leave `amount` out for all that
    * is left; send cents for a part. `idempotency_key` is required, so a retry
    * cannot refund twice.
+   *
+   * `refund_type` chooses the part: `order_only` leaves the tip with the
+   * staff, `tip_only` leaves the order paid, `custom` takes `amount` in all
+   * with `tip_amount` of it from the tip. A part the charge cannot give is
+   * refused by DivPay with 422 (`tip_over_refund`, `order_over_refund`…), and
+   * the error's `body` says what is left: `remaining_order`, `remaining_tip`.
    */
   async refundTerminalPayment(
     id: string,
@@ -405,6 +411,18 @@ export class DivPayClient {
     const body: Record<string, unknown> = {};
     // As with refund(): the key being present means "this much", so it must be real.
     if ('amount' in params) body.amount = requireCents(params.amount, 'amount');
+    if (params.refund_type !== undefined) {
+      if (!TERMINAL_REFUND_TYPES.has(params.refund_type)) {
+        throw invalid('refund_type must be full, order_only, tip_only or custom.');
+      }
+      body.refund_type = params.refund_type;
+    }
+    if ('tip_amount' in params) {
+      body.tip_amount = requireCents(params.tip_amount, 'tip_amount', true);
+    }
+    if (params.refund_type === 'custom' && !('amount' in params)) {
+      throw invalid('A custom refund needs an amount; tip_amount says how much of it is tip.');
+    }
     return this.call<TerminalPayment>(
       'POST',
       `/terminal-payments/${encodeURIComponent(id)}/refund`,
@@ -610,6 +628,8 @@ type HttpMethod = 'GET' | 'POST' | 'PATCH' | 'DELETE';
 
 /** The statuses a terminal charge ends in. */
 const TERMINAL_PAYMENT_ENDED = new Set(['succeeded', 'declined', 'cancelled', 'expired']);
+
+const TERMINAL_REFUND_TYPES = new Set(['full', 'order_only', 'tip_only', 'custom']);
 
 /** The largest terminal charge, in cents. */
 const CENTS_MAX = 99_999_999;

@@ -286,6 +286,70 @@ test('refundTerminalPayment sends cents and the key as a header; no amount means
   assert.deepEqual(JSON.parse(rest!.body!), {});
 });
 
+test('refundTerminalPayment names the part to return', async () => {
+  const transport = new FakeTransport([
+    tokenReply(),
+    chargeReply({ status: 'succeeded' }, 200),
+    chargeReply({ status: 'succeeded' }, 200),
+    chargeReply({ status: 'succeeded' }, 200),
+  ]);
+  const client = new DivPayClient(options(transport));
+
+  await client.refundTerminalPayment('tp-0001', { refund_type: 'tip_only', amount: 100, idempotency_key: 'r-1' });
+  await client.refundTerminalPayment('tp-0001', { refund_type: 'order_only', idempotency_key: 'r-2' });
+  await client.refundTerminalPayment('tp-0001', {
+    refund_type: 'custom',
+    amount: 700,
+    tip_amount: 0,
+    idempotency_key: 'r-3',
+  });
+
+  assert.deepEqual(JSON.parse(transport.calls[1]!.body!), { amount: 100, refund_type: 'tip_only' });
+  assert.deepEqual(JSON.parse(transport.calls[2]!.body!), { refund_type: 'order_only' });
+  assert.deepEqual(JSON.parse(transport.calls[3]!.body!), {
+    amount: 700,
+    refund_type: 'custom',
+    tip_amount: 0,
+  });
+});
+
+test('refundTerminalPayment refuses a part that could not be right, and a refusal from DivPay says what is left', async () => {
+  const none = new FakeTransport([]);
+  const offline = new DivPayClient(options(none));
+  await refused(
+    () => offline.refundTerminalPayment('tp-0001', { refund_type: 'half' as never, idempotency_key: 'k' }),
+    'invalid_request',
+  );
+  await refused(
+    () => offline.refundTerminalPayment('tp-0001', { refund_type: 'custom', tip_amount: 100, idempotency_key: 'k' }),
+    'invalid_request',
+  );
+  await refused(
+    () => offline.refundTerminalPayment('tp-0001', { amount: 500, tip_amount: 1.5, idempotency_key: 'k' }),
+    'invalid_amount',
+  );
+  assert.equal(none.calls.length, 0);
+
+  const transport = new FakeTransport([
+    tokenReply(),
+    {
+      status: 422,
+      body: { code: 'tip_over_refund', message: 'Only 200 of tip is left.', remaining_order: 2000, remaining_tip: 200 },
+    },
+  ]);
+  const client = new DivPayClient(options(transport));
+  await assert.rejects(
+    () => client.refundTerminalPayment('tp-0001', { refund_type: 'tip_only', amount: 300, idempotency_key: 'k' }),
+    (error: unknown) => {
+      assert.ok(error instanceof DivPayError);
+      assert.equal(error.status, 422);
+      assert.equal(error.code, 'tip_over_refund');
+      assert.equal((error.body as { remaining_tip: number }).remaining_tip, 200);
+      return true;
+    },
+  );
+});
+
 test('refundTerminalPayment refuses a missing key and an amount that is not cents', async () => {
   const transport = new FakeTransport([]);
   const client = new DivPayClient(options(transport));

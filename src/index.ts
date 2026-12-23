@@ -35,6 +35,7 @@ export type {
   TerminalList,
   TerminalPayment,
   TerminalPaymentStatus,
+  TerminalRefundType,
   TerminalRegistrationQr,
   TerminalTip,
   TokenResponse,

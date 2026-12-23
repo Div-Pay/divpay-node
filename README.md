@@ -255,7 +255,24 @@ Never both: the SDK throws `invalid_request` before sending.
 | `getTerminalPayment(id) → TerminalPayment` | `GET /terminal-payments/{id}` |
 | `waitForTerminalPayment(id, { timeoutMs = 180000, intervalMs = 1500 })` | Polls until `succeeded`, `declined`, `cancelled` or `expired`; throws `wait_timeout` and leaves the charge alone |
 | `cancelTerminalPayment(id) → TerminalPayment` | `POST /terminal-payments/{id}/cancel`; 409 `not_cancellable` once the card is being read |
-| `refundTerminalPayment(id, { amount?, idempotency_key }) → TerminalPayment` | `POST /terminal-payments/{id}/refund`; leave `amount` out for all that is left |
+| `refundTerminalPayment(id, { amount?, idempotency_key }) → TerminalPayment` | `POST /terminal-payments/{id}/refund`; leave `amount` out for all that is left; `refund_type` for the order only or the tip only |
+
+**Refund the order only, or the tip only.** `refund_type` chooses the part:
+
+```ts
+await divpay.refundTerminalPayment(id, { refund_type: 'tip_only', amount: 100, idempotency_key: 'r-1' });
+await divpay.refundTerminalPayment(id, { refund_type: 'order_only', idempotency_key: 'r-2' }); // all of the order
+await divpay.refundTerminalPayment(id, { refund_type: 'custom', amount: 700, tip_amount: 200, idempotency_key: 'r-3' });
+```
+
+`full` returns everything left; `custom` takes `amount` in all, `tip_amount` of
+it from the tip. With no `refund_type` the amount is split between order and tip
+in proportion. The charge that comes back says where it stands:
+`amount_refunded`, `amount_tip_refunded` and `remaining: { order, tip }`. A part
+the charge cannot give is a `DivPayError` with status 422 and
+`code` `tip_over_refund`, `order_over_refund`, `invalid_tip_split`,
+`nothing_to_refund` or `refund_amount_mismatch`; its `body` carries
+`remaining_order` and `remaining_tip`.
 
 Refusals from DivPay keep their `code` on the `DivPayError`: `terminal_offline`,
 `terminal_busy`, `idempotency_conflict`, `currency_mismatch` and the rest. A

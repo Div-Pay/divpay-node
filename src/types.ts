@@ -330,16 +330,37 @@ export interface TerminalPayment {
   initiated_from: 'api' | 'device_app' | 'device';
   /** How much has been returned so far, in cents. */
   amount_refunded: number;
-  refunds: { amount: number; reversal: string; created_at: string }[];
+  /** How much of `amount_refunded` was tip. */
+  amount_tip_refunded?: number;
+  /** What can still be returned of the order and of the tip, in cents. */
+  remaining?: { order: number; tip: number };
+  refunds: { amount: number; amount_tip?: number; reversal: string; created_at: string }[];
   created_at: string;
   completed_at: string | null;
   [key: string]: unknown;
 }
 
+/**
+ * Which part of a terminal charge a refund returns.
+ *
+ * - `full`: everything that is left, order and tip.
+ * - `order_only`: from the order; the tip stays with the staff.
+ * - `tip_only`: from the tip; the order stays paid.
+ * - `custom`: `amount` in all, of which `tip_amount` is tip.
+ */
+export type TerminalRefundType = 'full' | 'order_only' | 'tip_only' | 'custom';
+
 /** The body of `POST /terminal-payments/{id}/refund`. */
 export interface RefundTerminalPaymentParams {
-  /** How much to return, in cents. Leave the key out for everything that is left. */
+  /**
+   * How much to return, in cents. Leave the key out for all that is left: of
+   * the whole charge, or of the part `refund_type` names.
+   */
   amount?: number;
+  /** Which part to return. Leave it out and the amount is split between order and tip in proportion. */
+  refund_type?: TerminalRefundType;
+  /** For `custom`: how much of `amount` is tip, in cents. */
+  tip_amount?: number;
   /** Required, so a retry cannot refund twice. */
   idempotency_key: string;
 }
