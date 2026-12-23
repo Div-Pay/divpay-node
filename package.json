@@ -1,7 +1,7 @@
 {
   "name": "@divpay/node",
-  "version": "0.2.1",
-  "description": "DivPay checkout for Node.js servers: payment links, refunds, events and webhook verification.",
+  "version": "0.3.0",
+  "description": "DivPay for Node.js servers: payment links, card terminals, refunds, events and webhook verification.",
   "license": "MIT",
   "homepage": "https://div-pay.com/developers/sdks/",
   "repository": {
@@ -16,7 +16,9 @@
     "payments",
     "checkout",
     "webhooks",
-    "payment-links"
+    "payment-links",
+    "card-terminal",
+    "point-of-sale"
   ],
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

@@ -11,7 +11,7 @@ Guides: https://div-pay.com/developers · API reference: https://pay.div-pay.com
 ## Install
 
 ```bash
-npm install github:Div-Pay/divpay-node#v0.2.1
+npm install github:Div-Pay/divpay-node#v0.3.0
 ```
 
 It builds itself on install (TypeScript to `dist/`).
@@ -145,7 +145,7 @@ The client exchanges the API key at `POST /auth/token`, holds the token in
 memory, asks for a new one about 60 s before `expires_in` runs out, and on a 401
 asks for one more and retries the call once. Every call carries
 `Authorization: Bearer …`, `merchant-id`, `Content-Type: application/json` and
-`User-Agent: divpay-node/0.2.1`.
+`User-Agent: divpay-node/0.3.0`.
 
 **`baseUrl` must be https.** The API key travels in the body of the token call,
 so one `http://` typo would put it on the wire in clear text; the constructor
@@ -201,6 +201,68 @@ await divpay.refund(paymentId, { idempotency_key: key });               // every
 await divpay.refund(paymentId, { amount: total - paid, idempotency_key: key });
 //                                       ^ NaN here throws instead of refunding it all
 ```
+
+### Card terminals
+
+For a point of sale that takes cards in person: your server sends the amount to
+a DivPay terminal on the counter and gets the result back. The full guide, with
+a web point of sale end to end, is at
+[div-pay.com/developers/terminals](https://div-pay.com/developers/terminals/).
+
+**Amounts on these calls are whole numbers of cents** (`2300` is $23.00), unlike
+the payment-link calls above. A decimal throws `code === 'invalid_amount'` and
+nothing is sent.
+
+```ts
+// Once per terminal: the 6 digits it shows after "Request code".
+const terminal = await divpay.pairTerminal({ code: '515623', till_ref: 'Front till' });
+
+// Each sale.
+const charge = await divpay.createTerminalPayment({
+  terminal_id: terminal.id,
+  amount: 2000,                          // the order without tip, in cents
+  reference: 'ORDER-1042',
+  idempotency_key: 'order-1042-card-1',  // yours; the same on a retry
+  tip: { prompt: true },                 // see below
+});
+
+// The result: by webhook (terminal_payment.succeeded, .declined, .cancelled,
+// .expired), or wait for it here.
+const done = await divpay.waitForTerminalPayment(charge.id);
+if (done.status === 'succeeded') {
+  // done.amount, done.amount_tip, done.amount_total, done.card.last4, done.card.auth_code
+}
+```
+
+The tip is taken in one of three ways, per charge:
+
+| You want | Send |
+|---|---|
+| No tip | leave `tip` out |
+| Your own screen took the tip | `tip: { amount: 300 }` (cents; `0` is allowed) |
+| The terminal asks the customer | `tip: { prompt: true }` |
+
+Never both: the SDK throws `invalid_request` before sending.
+
+| Method | Call |
+|---|---|
+| `pairTerminal({ code, till_ref, android_package? }) → Terminal` | `POST /terminals/pair` |
+| `listTerminals() → { data: Terminal[] }` | `GET /terminals`; each has `online` |
+| `updateTerminal(id, { android_package }) → Terminal` | `PATCH /terminals/{id}`; only for an Android app on the terminal |
+| `unpairTerminal(id) → Terminal` | `DELETE /terminals/{id}` |
+| `getTerminalRegistrationQr() → { payload, png_data_url }` | `GET /terminals/registration-qr`, for a brand-new terminal |
+| `createTerminalPayment(params) → TerminalPayment` | `POST /terminal-payments`; `idempotency_key` travels as the `Idempotency-Key` header; `currency` defaults to `USD` |
+| `getTerminalPayment(id) → TerminalPayment` | `GET /terminal-payments/{id}` |
+| `waitForTerminalPayment(id, { timeoutMs = 180000, intervalMs = 1500 })` | Polls until `succeeded`, `declined`, `cancelled` or `expired`; throws `wait_timeout` and leaves the charge alone |
+| `cancelTerminalPayment(id) → TerminalPayment` | `POST /terminal-payments/{id}/cancel`; 409 `not_cancellable` once the card is being read |
+| `refundTerminalPayment(id, { amount?, idempotency_key }) → TerminalPayment` | `POST /terminal-payments/{id}/refund`; leave `amount` out for all that is left |
+
+Refusals from DivPay keep their `code` on the `DivPayError`: `terminal_offline`,
+`terminal_busy`, `idempotency_conflict`, `currency_mismatch` and the rest. A
+decline is not an error: it is a charge whose `status` is `declined`, with
+`decline_reason` and, for the same card paying the same amount twice,
+`decline_code: 'duplicate_charge'` (send again with `allow_duplicate: true` and a
+new key once your cashier confirms).
 
 ### `deactivateCheckout(id) → PaymentLink`
 
@@ -268,6 +330,11 @@ It creates a link, prints its `pay_url`, and waits until you pay it with a
 
 ## Changes
 
+- **0.3.0**: card terminals: `pairTerminal`, `listTerminals`, `updateTerminal`,
+  `unpairTerminal`, `getTerminalRegistrationQr`, `createTerminalPayment`,
+  `getTerminalPayment`, `waitForTerminalPayment`, `cancelTerminalPayment`,
+  `refundTerminalPayment`, and the `terminal_payment.*` and `terminal.unpaired`
+  event types. A transport of your own now also sees `PATCH` and `DELETE`.
 - **0.2.1**: installs from GitHub (builds on install).
 - **0.2.0**: webhooks are checked with the `DivPay-Signature` header and
   return the event as `{ id, type, data: { object } }`; repeats are recognised by

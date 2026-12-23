@@ -21,7 +21,7 @@ test('exchanges the API key at POST /auth/token', async () => {
   assert.equal(token.url, 'https://divpay.example.test/api/v1/auth/token');
   assert.equal(token.headers['merchant-id'], 'dp_mer_PLACEHOLDER');
   assert.equal(token.headers['Content-Type'], 'application/json');
-  assert.match(token.headers['User-Agent']!, /^divpay-node\/0\.2\.1$/);
+  assert.match(token.headers['User-Agent']!, /^divpay-node\/0\.3\.0$/);
   assert.equal(token.headers['Authorization'], undefined);
   assert.deepEqual(JSON.parse(token.body!), {
     grant_type: 'api_key',
