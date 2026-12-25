@@ -10,6 +10,8 @@ import type {
   PairTerminalParams,
   RefundParams,
   RefundResult,
+  RechargeParams,
+  RechargeResult,
   RefundTerminalPaymentParams,
   Terminal,
   TerminalList,
@@ -140,8 +142,51 @@ export class DivPayClient {
   }
 
   /**
+   * Charges the card a paid `save_card` link kept: one later payment of the
+   * agreement the payer accepted (a month of a membership). Nobody is at a
+   * browser; the answer is the result.
+   *
+   * - `paid`: charged.
+   * - `declined`: not charged. `decline_code` says why and `retryable` whether
+   *   a later attempt (another day, a NEW key) can succeed.
+   * - `processing`: no answer from the card processor yet. Call again with the
+   *   SAME `idempotency_key` until it is `paid` or `declined`.
+   *
+   * Your webhook also receives `payment.completed` or `payment.failed` for
+   * the charge, with its own `external_reference` and `metadata`.
+   */
+  async recharge(linkId: string, params: RechargeParams): Promise<RechargeResult> {
+    requireText(linkId, 'linkId');
+    if (!params || typeof params !== 'object') {
+      throw invalid('recharge needs the charge fields as an object.');
+    }
+    const key = requireIdempotencyKey(params.idempotency_key, 'recharge');
+    if (key.length < 8 || key.length > 255) {
+      throw invalid('recharge needs an idempotency_key of 8 to 255 characters.');
+    }
+    requireText(params.external_reference, 'external_reference');
+    requireAmount(params.amount);
+    const body: Record<string, unknown> = {
+      amount: params.amount,
+      idempotency_key: key,
+      external_reference: params.external_reference,
+    };
+    if (params.metadata !== undefined) body.metadata = params.metadata;
+    return this.call<RechargeResult>(
+      'POST',
+      `/payment-links/${encodeURIComponent(linkId)}/recharges`,
+      body,
+    );
+  }
+
+  /**
    * Closes a payment link so it can no longer be paid. The way to end a
    * reusable link; a single-use link can be closed the same way.
+   *
+   * On a PAID `save_card` link it ends the recurring agreement instead: the
+   * saved card is forgotten, `card_saved` becomes false and every later
+   * `recharge` is refused with 409. The payments already taken stay. Safe to
+   * repeat.
    */
   async deactivateCheckout(id: string): Promise<PaymentLink> {
     requireText(id, 'id');

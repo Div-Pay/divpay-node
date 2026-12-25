@@ -28,7 +28,7 @@ test('createCheckout posts the fields to /payment-links with both headers', asyn
   assert.equal(call.headers['Authorization'], 'Bearer token-one');
   assert.equal(call.headers['merchant-id'], 'dp_mer_PLACEHOLDER');
   assert.equal(call.headers['Content-Type'], 'application/json');
-  assert.equal(call.headers['User-Agent'], 'divpay-node/0.3.0');
+  assert.equal(call.headers['User-Agent'], 'divpay-node/0.4.0');
   assert.deepEqual(JSON.parse(call.body!), params);
 
   assert.equal(link.id, 'link-0001');
