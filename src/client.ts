@@ -130,7 +130,13 @@ export class DivPayClient {
       });
     }
     requireText(params.external_reference, 'external_reference');
-    requireAmount(params.amount);
+    if (params.replaces_link_id !== undefined) {
+      requireText(params.replaces_link_id, 'replaces_link_id');
+    }
+    // A link that replaces a card may charge nothing: 0 means "check the card only".
+    if (!(params.replaces_link_id !== undefined && params.amount === 0)) {
+      requireAmount(params.amount);
+    }
 
     return this.call<PaymentLink>('POST', '/payment-links', params);
   }

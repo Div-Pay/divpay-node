@@ -325,6 +325,19 @@ await divpay.deactivateCheckout(link.id);
 - Each charge also arrives on your webhook as `payment.completed` or `payment.failed`, with `payment_link_id`, the `external_reference` and `metadata` of that charge, and on a failure `decline_code` and `retryable`. A refund or dispute of it carries its own `payment_id`.
 - Card networks allow up to four more attempts within 16 days after a failed charge of a saved card; after that, ask for a new card.
 
+**Changing the card.** When a card expired or was declined for good, make a link that names the agreement and send the member to its `pay_url`:
+
+```ts
+const update = await divpay.createCheckout({
+  external_reference: 'membership-42-card-2',
+  idempotency_key: 'membership-42-card-2',
+  amount: 0,                    // 0 = check the new card, charge nothing
+  replaces_link_id: link.id,    // the agreement
+});
+```
+
+The page says "Update your card" and charges nothing. On `payment_link.paid` for this link (it carries `replaces_link_id` and the new `card`), keep charging the **same agreement**: `recharge(link.id, …)` now uses the new card and the old one is never charged again. Send an amount instead of 0 to charge an overdue payment on the new card at the same time.
+
 ### `deactivateCheckout(id) → PaymentLink`
 
 `POST /payment-links/{id}/deactivate`. The link can no longer be paid. The way
@@ -391,7 +404,7 @@ It creates a link, prints its `pay_url`, and waits until you pay it with a
 
 ## Changes
 
-- **0.4.0**: recurring payments: `save_card` and `recurring_terms` on `createCheckout`, `recharge` with typed results and decline codes, the saved card on `PaymentLink`; `deactivateCheckout` ends a recurring agreement.
+- **0.4.0**: recurring payments: `save_card` and `recurring_terms` on `createCheckout`, `recharge` with typed results and decline codes, the saved card on `PaymentLink`; `deactivateCheckout` ends a recurring agreement; `replaces_link_id` changes the card of one.
 - **0.3.0**: card terminals: `pairTerminal`, `listTerminals`, `updateTerminal`,
   `unpairTerminal`, `getTerminalRegistrationQr`, `createTerminalPayment`,
   `getTerminalPayment`, `waitForTerminalPayment`, `cancelTerminalPayment`,

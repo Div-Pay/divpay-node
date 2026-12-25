@@ -72,6 +72,17 @@ export interface CreateCheckoutParams {
    * "$120.00 charged every month on the 25th until you cancel."
    */
   recurring_terms?: string;
+  /**
+   * Replace the card of a recurring agreement: the id of the paid `save_card`
+   * link whose card this link replaces. The payer enters a new card on this
+   * link. With `amount: 0` the card is checked and nothing is charged; with an
+   * amount, that amount is charged to the new card. Once that succeeds,
+   * `recharge(replaces_link_id, …)` charges the NEW card and the old one is
+   * never charged again. Your agreement id (the replaced link) does not
+   * change. `save_card` is implied and `recurring_terms` defaults to the
+   * agreement's.
+   */
+  replaces_link_id?: string;
 }
 
 /** What DivPay shows of a saved card. A part the card processor did not give is null. */
@@ -103,9 +114,14 @@ export interface PaymentLink {
    * paid, and again after the agreement was ended.
    */
   card_saved?: boolean;
-  /** The saved card, while `card_saved` is true. */
+  /**
+   * The saved card, while `card_saved` is true. On a paid link that replaced
+   * a card: the new card of the agreement in `replaces_link_id`.
+   */
   card?: SavedCard | null;
   recurring_terms?: string | null;
+  /** On a link that replaces a card: the agreement (the `save_card` link) it replaces the card of. */
+  replaces_link_id?: string | null;
   return_url?: string | null;
   cancel_url?: string | null;
   title?: string | null;
@@ -156,6 +172,8 @@ export interface PaymentLinkObject {
   save_card?: boolean;
   card_saved?: boolean;
   card?: SavedCard | null;
+  /** On a link that replaced a card: the agreement whose card it replaced. */
+  replaces_link_id?: string;
   [key: string]: unknown;
 }
 

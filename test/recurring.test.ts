@@ -131,3 +131,55 @@ test('a link without a saved card answers 409 as a DivPayError', async () => {
     (error: unknown) => error instanceof DivPayError && error.status === 409,
   );
 });
+
+test('a link that replaces a card may charge nothing', async () => {
+  const reply = {
+    status: 201,
+    body: { id: 'new-link', pay_url: 'https://pay.example.test/pay/y', status: 'PENDING', replaces_link_id: LINK },
+  };
+  const transport = new FakeTransport([tokenReply(), reply]);
+  const client = new DivPayClient(options(transport));
+
+  const link = await client.createCheckout({
+    external_reference: 'membership-42-card-2',
+    idempotency_key: 'membership-42-card-2',
+    amount: 0,
+    replaces_link_id: LINK,
+  });
+
+  assert.deepEqual(JSON.parse(transport.calls[1]!.body!), {
+    external_reference: 'membership-42-card-2',
+    idempotency_key: 'membership-42-card-2',
+    amount: 0,
+    replaces_link_id: LINK,
+  });
+  assert.equal(link.replaces_link_id, LINK);
+});
+
+test('an amount of 0 is still refused on any other link, and sends nothing', async () => {
+  const transport = new FakeTransport([]);
+  const client = new DivPayClient(options(transport));
+
+  await assert.rejects(
+    () =>
+      client.createCheckout({
+        external_reference: 'order-1',
+        idempotency_key: 'order-1-pay-1',
+        amount: 0,
+        save_card: true,
+        recurring_terms: 'Monthly.',
+      }),
+    (error: unknown) => error instanceof DivPayError && error.code === 'invalid_amount',
+  );
+  await assert.rejects(
+    () =>
+      client.createCheckout({
+        external_reference: 'order-1',
+        idempotency_key: 'order-1-pay-1',
+        amount: -1,
+        replaces_link_id: LINK,
+      }),
+    (error: unknown) => error instanceof DivPayError && error.code === 'invalid_amount',
+  );
+  assert.equal(transport.calls.length, 0);
+});
