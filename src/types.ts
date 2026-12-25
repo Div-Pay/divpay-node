@@ -59,6 +59,40 @@ export interface CreateCheckoutParams {
    * `payment_link.paid` per payment, each with its own `payment_id`.
    */
   reusable?: boolean;
+  /**
+   * Keep the card for later charges you start yourself (a membership, a
+   * subscription). Needs `recurring_terms`. The payment page then shows those
+   * terms, offers card entry only (no Apple Pay or Google Pay) and takes no
+   * tip. Once paid, charge the card again with `recharge(link.id, …)`.
+   */
+  save_card?: boolean;
+  /**
+   * Required with `save_card`: what the payer agrees to, in one or two
+   * sentences (up to 500 characters). Shown above the pay button, for example
+   * "$120.00 charged every month on the 25th until you cancel."
+   */
+  recurring_terms?: string;
+  /**
+   * Replace the card of a recurring agreement: the id of the paid `save_card`
+   * link whose card this link replaces. The payer enters a new card on this
+   * link. With `amount: 0` the card is checked and nothing is charged; with an
+   * amount, that amount is charged to the new card. Once that succeeds,
+   * `recharge(replaces_link_id, …)` charges the NEW card and the old one is
+   * never charged again. Your agreement id (the replaced link) does not
+   * change. `save_card` is implied and `recurring_terms` defaults to the
+   * agreement's.
+   */
+  replaces_link_id?: string;
+}
+
+/** What DivPay shows of a saved card. A part the card processor did not give is null. */
+export interface SavedCard {
+  /** visa, mastercard, amex, discover, diners or jcb. */
+  brand: string | null;
+  last4: string | null;
+  exp_month: number | null;
+  /** Four digits, for example 2029. */
+  exp_year: number | null;
 }
 
 /** A payment link, as `POST /payment-links` and `GET /payment-links/{id}` return it. */
@@ -73,6 +107,21 @@ export interface PaymentLink {
   expires_at: string;
   paid_at: string | null;
   payment_id: string | null;
+  /** The link was made with `save_card`. */
+  save_card?: boolean;
+  /**
+   * A card is kept and `recharge` can charge it. False before the link is
+   * paid, and again after the agreement was ended.
+   */
+  card_saved?: boolean;
+  /**
+   * The saved card, while `card_saved` is true. On a paid link that replaced
+   * a card: the new card of the agreement in `replaces_link_id`.
+   */
+  card?: SavedCard | null;
+  recurring_terms?: string | null;
+  /** On a link that replaces a card: the agreement (the `save_card` link) it replaces the card of. */
+  replaces_link_id?: string | null;
   return_url?: string | null;
   cancel_url?: string | null;
   title?: string | null;
@@ -119,6 +168,12 @@ export interface PaymentLinkObject {
   paid_at?: string | null;
   payment_id?: string | null;
   metadata?: Record<string, unknown> | null;
+  /** On a `save_card` link: whether a card is kept, and what may be shown of it. */
+  save_card?: boolean;
+  card_saved?: boolean;
+  card?: SavedCard | null;
+  /** On a link that replaced a card: the agreement whose card it replaced. */
+  replaces_link_id?: string;
   [key: string]: unknown;
 }
 
@@ -137,12 +192,84 @@ export interface Payment {
   status: string;
   created_at?: string;
   failure_reason?: string | null;
+  /**
+   * On a later charge of a saved card (`recharge`): the `external_reference`
+   * you sent with that charge.
+   */
+  external_reference?: string;
+  /** On `payment.failed` of a later charge: why, for your code. */
+  decline_code?: DeclineCode | null;
+  /** On `payment.failed` of a later charge: whether a later attempt can succeed. */
+  retryable?: boolean | null;
   /** On `payment.refunded`: how much this refund gave back. */
   refunded_amount?: number;
   /** On `payment.refunded`: the id of the refund record. */
   refund_id?: string;
   [key: string]: unknown;
 }
+
+/** Why a saved card was declined. Anything DivPay cannot place is `card_declined`. */
+export type DeclineCode =
+  | 'insufficient_funds'
+  | 'expired_card'
+  | 'card_declined'
+  | 'lost_or_stolen'
+  | 'account_closed'
+  | 'invalid_card'
+  | 'processing_error';
+
+/** The body of `POST /payment-links/{id}/recharges`. */
+export interface RechargeParams {
+  /** How much to charge, in major units with at most 2 decimals (120.00). */
+  amount: number;
+  /**
+   * Your own key for this ONE charge, 8 to 255 characters, for example
+   * `membership:42:2027-01-25`. The same key always answers with what the
+   * first request did and never charges twice, also when two requests overlap.
+   * A retry on a later day is a new charge and needs a new key.
+   */
+  idempotency_key: string;
+  /** Your reference for this charge (the period, the invoice). Comes back in its events. */
+  external_reference: string;
+  /** Your own notes for this charge, with the same limits as on a link. */
+  metadata?: Record<string, string | number | boolean | null>;
+}
+
+interface RechargeMoney {
+  payment_id: string;
+  /** The amount of this charge, in major units. */
+  amount: number;
+  currency: string;
+}
+
+/** The card was charged. */
+export interface RechargePaid extends RechargeMoney {
+  status: 'paid';
+}
+
+/** The card was not charged. */
+export interface RechargeDeclined extends RechargeMoney {
+  status: 'declined';
+  /** The reason in words, for a person. */
+  message: string;
+  decline_code: DeclineCode;
+  /**
+   * Whether charging this card again LATER (another day, a new
+   * `idempotency_key`) can succeed. False: ask the customer for another card.
+   */
+  retryable: boolean;
+}
+
+/**
+ * The card processor has not answered: the charge may still go through. Send
+ * the SAME call with the SAME `idempotency_key` again until it answers `paid`
+ * or `declined`. Never use a new key for it: that could charge twice.
+ */
+export interface RechargeProcessing extends RechargeMoney {
+  status: 'processing';
+}
+
+export type RechargeResult = RechargePaid | RechargeDeclined | RechargeProcessing;
 
 /** A chargeback. Look its payment up with `getPayment(payment_id)`. */
 export interface DisputeObject {
